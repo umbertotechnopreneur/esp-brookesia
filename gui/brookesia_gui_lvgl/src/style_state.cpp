@@ -43,14 +43,14 @@ void reset_part_styles(Record &record)
 
     for (auto &[unused_part, part_style] : style_extras->part_styles) {
         (void)unused_part;
-        if (record.object != nullptr) {
-            lv_obj_remove_style(record.object, &part_style.style, part_style.selector);
+        if (part_style.target_object != nullptr && lv_obj_is_valid(part_style.target_object)) {
+            lv_obj_remove_style(part_style.target_object, &part_style.style, part_style.selector);
         }
         lv_style_reset(&part_style.style);
         for (auto &[unused_state, state_style] : part_style.state_styles) {
             (void)unused_state;
-            if (record.object != nullptr) {
-                lv_obj_remove_style(record.object, &state_style.style, state_style.selector);
+            if (part_style.target_object != nullptr && lv_obj_is_valid(part_style.target_object)) {
+                lv_obj_remove_style(part_style.target_object, &state_style.style, state_style.selector);
             }
             lv_style_reset(&state_style.style);
         }
@@ -94,11 +94,27 @@ void apply_part_styles(BackendImpl &impl, Record &record, const ResolvedStyle &s
             continue;
         }
 
+        lv_obj_t *target_object = record.object;
+        if (part_name == "selected") {
+            if (record.type != NodeType::Dropdown) {
+                BROOKESIA_LOGW("Skipping dropdown-only style part '%1%' for node '%2%'",
+                               part_name, impl.build_absolute_path(record));
+                continue;
+            }
+            target_object = lv_dropdown_get_list(record.object);
+        }
+        if (target_object == nullptr) {
+            BROOKESIA_LOGW("Skipping style part '%1%' because its target is unavailable for node '%2%'",
+                           part_name, impl.build_absolute_path(record));
+            continue;
+        }
+
         auto &entry = ensure_style_extras_payload(record).part_styles[part_name];
         entry.selector = *part_selector;
+        entry.target_object = target_object;
         lv_style_init(&entry.style);
         apply_state_style_fields(entry.style, part_style.style);
-        lv_obj_add_style(record.object, &entry.style, entry.selector);
+        lv_obj_add_style(entry.target_object, &entry.style, entry.selector);
 
         for (const auto &[state_name, state_style] : part_style.state_styles) {
             auto selector = style_state_selector(state_name, *part_selector);
@@ -115,7 +131,7 @@ void apply_part_styles(BackendImpl &impl, Record &record, const ResolvedStyle &s
             state_entry.selector = *selector;
             lv_style_init(&state_entry.style);
             apply_state_style_fields(state_entry.style, state_style);
-            lv_obj_add_style(record.object, &state_entry.style, state_entry.selector);
+            lv_obj_add_style(entry.target_object, &state_entry.style, state_entry.selector);
         }
     }
 }

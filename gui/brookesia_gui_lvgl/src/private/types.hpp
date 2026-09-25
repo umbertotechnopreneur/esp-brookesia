@@ -112,6 +112,7 @@ struct Record {
     // exclusively owned entry may be updated in place. BackendImpl owns and reference-counts them.
     PlacementCacheEntry *placement_cache_entry = nullptr;
     lv_style_t style {};
+    lv_grad_dsc_t background_gradient {};
     struct StateStyleRecord {
         lv_style_t style {};
         uint32_t selector = 0;
@@ -188,7 +189,7 @@ struct Record {
         std::vector<lv_buttonmatrix_ctrl_t> controls;
     };
     struct KeyboardPayload {
-        std::array<KeyboardLayoutStorage, 4> layouts;
+        std::array<std::shared_ptr<KeyboardLayoutStorage>, 4> layouts;
         std::vector<std::string> allowed_modes;
         std::unordered_map<std::string, KeyboardKeyStyle> key_styles;
         std::unordered_map<uint32_t, lv_area_t> key_fill_areas;
@@ -391,7 +392,6 @@ public:
     std::size_t placement_cache_hits = 0;
     std::size_t placement_cache_misses = 0;
 #endif
-    std::vector<std::shared_ptr<Record::KeyboardLayoutStorage>> keyboard_layout_backing_store;
     std::unordered_map<char, FontAssetsMountRecord> font_asset_mounts;
     std::unordered_map<char, ImageAssetsMountRecord> image_asset_mounts;
     std::unordered_map<BackendHandle::Value, MountTarget> mounted_targets;

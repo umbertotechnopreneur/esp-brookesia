@@ -77,7 +77,8 @@ bool has_keyboard_layout(const Record &record, std::string_view mode)
         return false;
     }
     const auto *keyboard = record.get_type_payload<Record::KeyboardPayload>();
-    return keyboard != nullptr && !keyboard->layouts[*index].map.empty();
+    return keyboard != nullptr && keyboard->layouts[*index] != nullptr &&
+           !keyboard->layouts[*index]->map.empty();
 }
 
 std::string view_reference_path_to_absolute(
@@ -191,7 +192,11 @@ std::optional<KeyboardKey> keyboard_key_from_selected_button(Record &record, uin
     if (!index.has_value()) {
         return std::nullopt;
     }
-    const auto &keys = keyboard->layouts[*index].keys;
+    const auto &layout = keyboard->layouts[*index];
+    if (layout == nullptr) {
+        return std::nullopt;
+    }
+    const auto &keys = layout->keys;
     if (selected_button >= keys.size()) {
         return std::nullopt;
     }
@@ -562,8 +567,7 @@ void apply_keyboard_layouts(BackendImpl &impl, Record &record, const KeyboardPro
             storage.map.data(),
             storage.controls.data()
         );
-        keyboard.layouts[*index] = storage;
-        impl.keyboard_layout_backing_store.push_back(std::move(storage_owner));
+        keyboard.layouts[*index] = std::move(storage_owner);
     }
 
     if (!keyboard.event_registered) {

@@ -1324,6 +1324,24 @@ BROOKESIA_TEST_CASE(
         runtime.find_view(document_id.value(), "/image_screen/icon_b").as_image().src().c_str()
     );
 
+    const auto props_after_first_batch = backend_ptr->props_apply_count();
+    runtime.set_binding_values(document_id.value(), {
+        BindingValueUpdate{"/image_screen/icon_a", "src_a", "dynamic_icon"},
+        BindingValueUpdate{"/image_screen/icon_b", "src_b", "dynamic_icon"},
+    });
+    TEST_ASSERT_EQUAL_size_t(props_after_first_batch, backend_ptr->props_apply_count());
+
+    // Exercise the inline bitmap boundary and its overflow word with final,
+    // duplicate-key updates. Only the final value may reach the backend.
+    std::vector<BindingValueUpdate> boundary_updates;
+    boundary_updates.reserve(129);
+    for (size_t index = 0; index < 129; ++index) {
+        boundary_updates.push_back({"/image_screen/icon_a", "src_a", "unused"});
+    }
+    boundary_updates.back().value = "dynamic_icon";
+    runtime.set_binding_values(document_id.value(), boundary_updates);
+    TEST_ASSERT_EQUAL_size_t(props_after_first_batch, backend_ptr->props_apply_count());
+
     runtime.set_binding_values(document_id.value(), {
         BindingValueUpdate{
             .absolute_path = "/image_screen/icon_a",

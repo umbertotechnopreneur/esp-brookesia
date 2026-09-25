@@ -1493,6 +1493,12 @@ public:
     void register_document_subscription(SubscriptionId subscription_id, DocumentId document_id)
     ;
 
+    bool has_subscription(SubscriptionId subscription_id) const
+    {
+        return subscription_registry_ != nullptr && subscription_id != 0 &&
+               subscription_registry_->disconnect_handlers.contains(subscription_id);
+    }
+
     bool unsubscribe_subscription(SubscriptionId subscription_id)
     ;
 
@@ -2258,8 +2264,7 @@ private:
     ;
 
     // Returns a shared, immutable ResolvedStyle for `node`. Canonical definition pointers use a compact
-    // per-document cache. Runtime-mutated styles resolve directly and then use exact result interning;
-    // serializing the full Style into a content-cache key costs more memory than the values it avoids.
+    // per-document cache. Binding-driven transient variants bypass this pool.
     std::shared_ptr<const ResolvedStyle> resolve_style_shared(
         TreeRecord &tree,
         const Node &node,

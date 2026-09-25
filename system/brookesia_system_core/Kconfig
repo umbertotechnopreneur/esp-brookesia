@@ -136,12 +136,6 @@ menu "ESP-Brookesia: System Core Configurations"
                 help
                     Whether the stack of system task scheduler worker threads is allocated in external memory.
 
-            config BROOKESIA_SYSTEM_CORE_WORKER_POLL_INTERVAL_MS
-                int "Poll interval (ms)"
-                default 2
-                range 1 10
-                help
-                    The system task scheduler worker poll interval.
         endmenu
 
         config BROOKESIA_SYSTEM_CORE_WORKER_NUM

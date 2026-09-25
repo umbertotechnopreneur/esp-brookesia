@@ -86,7 +86,6 @@ std::expected<void, std::string> System::init(Config config)
     impl_->task_scheduler_ = std::make_shared<lib_utils::TaskScheduler>();
     lib_utils::TaskScheduler::StartConfig scheduler_config;
     scheduler_config.worker_configs = make_scheduler_worker_configs();
-    scheduler_config.worker_poll_interval_ms = BROOKESIA_SYSTEM_CORE_WORKER_POLL_INTERVAL_MS;
     if (!impl_->task_scheduler_->start(scheduler_config)) {
         return std::unexpected("Failed to start system task scheduler");
     }

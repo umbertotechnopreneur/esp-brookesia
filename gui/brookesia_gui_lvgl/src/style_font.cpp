@@ -83,22 +83,36 @@ std::expected<std::shared_ptr<FontCacheEntry::FontSource>, std::string> load_fon
 
 void log_font_warning_once(std::string_view message)
 {
-    std::unordered_set<std::string> logged_messages;
-
-    const auto [_, inserted] = logged_messages.emplace(message);
-    if (inserted) {
-        BROOKESIA_LOGW("%1%", message);
+    constexpr size_t kMaxRememberedMessages = 128;
+    static std::unordered_set<std::string> logged_messages;
+    static bool saturation_logged = false;
+    if (std::find_if(logged_messages.begin(), logged_messages.end(),
+                     [message](const std::string &logged) { return logged == message; }) !=
+            logged_messages.end()) {
+        return;
     }
+    if (logged_messages.size() >= kMaxRememberedMessages) {
+        if (!saturation_logged) {
+            saturation_logged = true;
+            BROOKESIA_LOGW("Font warning deduplication cache full; suppressing additional unique warnings");
+        }
+        return;
+    }
+    logged_messages.emplace(message);
+    BROOKESIA_LOGW("%1%", message);
 }
 
 void log_font_info_once(std::string_view message)
 {
-    std::unordered_set<std::string> logged_messages;
-
-    const auto [_, inserted] = logged_messages.emplace(message);
-    if (inserted) {
-        BROOKESIA_LOGD("%1%", message);
+    constexpr size_t kMaxRememberedMessages = 128;
+    static std::unordered_set<std::string> logged_messages;
+    if (std::find_if(logged_messages.begin(), logged_messages.end(),
+                     [message](const std::string &logged) { return logged == message; }) !=
+            logged_messages.end() || logged_messages.size() >= kMaxRememberedMessages) {
+        return;
     }
+    logged_messages.emplace(message);
+    BROOKESIA_LOGD("%1%", message);
 }
 
 const lv_font_t *get_builtin_font(int32_t font_size)

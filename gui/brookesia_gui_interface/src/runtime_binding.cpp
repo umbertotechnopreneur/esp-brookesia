@@ -760,7 +760,9 @@ void Runtime::Impl::reapply_binding_domain(TreeRecord &tree, NodeRecord &record,
         break;
     case BindingApplyDomain::Style: {
         const auto style_snapshot = make_style_snapshot(record);
-        record.resolved_style = resolve_style_shared(tree, style_snapshot);
+        // A bound style can change every frame; keeping each variant in the
+        // document-wide intern pool would retain transient allocations.
+        record.resolved_style = std::make_shared<const ResolvedStyle>(resolve_style(tree, style_snapshot));
         backend->apply_style(record.handle, *record.resolved_style, target_info.style_mask);
         backend->apply_debug_visual(record.handle, view_debug_enabled_);
         break;
@@ -789,7 +791,7 @@ void Runtime::Impl::reapply_binding_masks(TreeRecord &tree, NodeRecord &record, 
     }
     if (masks.style != StyleApplyMask::None) {
         const auto style_snapshot = make_style_snapshot(record);
-        record.resolved_style = resolve_style_shared(tree, style_snapshot);
+        record.resolved_style = std::make_shared<const ResolvedStyle>(resolve_style(tree, style_snapshot));
         backend->apply_style(record.handle, *record.resolved_style, masks.style);
         backend->apply_debug_visual(record.handle, view_debug_enabled_);
     }
@@ -903,12 +905,35 @@ void Runtime::Impl::set_binding_values(DocumentId document_id, std::span<const B
         return false;
     };
 
+    // Skip unchanged final values. In the common case the bitmap stays on the
+    // stack, even when many fields of one screen are refreshed together.
+    constexpr size_t kWordBits = sizeof(uint64_t) * 8U;
+    std::array<uint64_t, 2> inline_changed{};
+    std::vector<uint64_t> overflow_changed;
+    const size_t word_count = (updates.size() + kWordBits - 1U) / kWordBits;
+    uint64_t *changed = inline_changed.data();
+    if (word_count > inline_changed.size()) {
+        overflow_changed.assign(word_count, 0U);
+        changed = overflow_changed.data();
+    }
+    bool any_changed = false;
+
     for (size_t update_index = 0; update_index < updates.size(); ++update_index) {
         if (update_is_shadowed(update_index)) {
             continue;
         }
         const auto &update = updates[update_index];
+        const auto previous = store->get_string(document_id, update.absolute_path, update.key);
+        if (previous.has_value() && *previous == update.value) {
+            continue;
+        }
         store->set_string_silent(document_id, update.absolute_path, update.key, update.value);
+        changed[update_index / kWordBits] |= uint64_t{1} << (update_index % kWordBits);
+        any_changed = true;
+    }
+
+    if (!any_changed) {
+        return;
     }
 
     if (tree != nullptr) {
@@ -918,7 +943,8 @@ void Runtime::Impl::set_binding_values(DocumentId document_id, std::span<const B
         std::vector<std::pair<NodeUid, BindingApplyMasks>> dirty_nodes;
         dirty_nodes.reserve(std::min(updates.size(), tree->nodes.size()));
         for (size_t update_index = 0; update_index < updates.size(); ++update_index) {
-            if (update_is_shadowed(update_index)) {
+            if ((changed[update_index / kWordBits] &
+                    (uint64_t{1} << (update_index % kWordBits))) == 0U) {
                 continue;
             }
             const auto &update = updates[update_index];
@@ -1003,7 +1029,8 @@ void Runtime::Impl::set_binding_values(DocumentId document_id, std::span<const B
     // observe the new value. Notify explicit public subscribers only after backend state is
     // coherent; a reentrant write with a different value suppresses this stale notification.
     for (size_t update_index = 0; update_index < updates.size(); ++update_index) {
-        if (update_is_shadowed(update_index)) {
+        if ((changed[update_index / kWordBits] &
+                (uint64_t{1} << (update_index % kWordBits))) == 0U) {
             continue;
         }
         const auto &update = updates[update_index];

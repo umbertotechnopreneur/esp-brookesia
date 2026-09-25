@@ -122,8 +122,6 @@ bool TaskScheduler::Impl::start(const StartConfig &config)
 
     worker_wait_slot_count_.store(0);
     worker_wake_generation_.store(0);
-    external_executor_exposed_.store(false);
-    worker_poll_interval_ms_ = config.worker_poll_interval_ms;
 
     lib_utils::FunctionGuard stop_guard([this, &lock]() {
         BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
@@ -269,6 +267,61 @@ void TaskScheduler::Impl::stop()
     BROOKESIA_LOGD(
         "Stopped, canceled %1% tasks, statistics: %2%", task_count, BROOKESIA_DESCRIBE_TO_STR(get_statistics())
     );
+}
+
+void TaskScheduler::Impl::notify_workers()
+{
+    {
+        boost::lock_guard<boost::mutex> lock(worker_wait_mutex_);
+        worker_wake_generation_.fetch_add(1, std::memory_order_release);
+    }
+    worker_wait_cv_.notify_all();
+}
+
+void TaskScheduler::Impl::wait_for_work(uint64_t observed_generation)
+{
+    const auto next_expiry = get_next_timer_expiry();
+    boost::unique_lock<boost::mutex> lock(worker_wait_mutex_);
+    if (worker_wake_generation_.load(std::memory_order_acquire) != observed_generation ||
+            boost::this_thread::interruption_requested() || io_context_->stopped()) {
+        return;
+    }
+    if (!next_expiry.has_value()) {
+        worker_wait_cv_.wait(lock);
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (*next_expiry > now) {
+        const auto wait_us = std::chrono::duration_cast<std::chrono::microseconds>(*next_expiry - now).count();
+        worker_wait_cv_.wait_for(lock, boost::chrono::microseconds(wait_us));
+    }
+}
+
+std::optional<std::chrono::steady_clock::time_point> TaskScheduler::Impl::get_next_timer_expiry() const
+{
+    std::optional<std::chrono::steady_clock::time_point> next_expiry;
+    boost::lock_guard<boost::mutex> lock(mutex_);
+    boost::lock_guard<boost::mutex> timer_lock(timer_mutex_);
+    for (const auto &[id, handle] : tasks_) {
+        (void)id;
+        if (!handle || handle->state != TaskState::Running || !handle->worker_deadline.has_value()) {
+            continue;
+        }
+        if (!next_expiry.has_value() || *handle->worker_deadline < *next_expiry) {
+            next_expiry = *handle->worker_deadline;
+        }
+    }
+    return next_expiry;
+}
+
+void TaskScheduler::Impl::clear_timer_deadline(
+    const std::shared_ptr<TaskHandle> &handle,
+    uint64_t expected_generation)
+{
+    boost::lock_guard<boost::mutex> lock(timer_mutex_);
+    if (handle->worker_deadline_generation == expected_generation) {
+        handle->worker_deadline.reset();
+    }
 }
 
 bool TaskScheduler::Impl::post_internal(OnceTask task, TaskId *id, const Group &group, bool enable_immediate)

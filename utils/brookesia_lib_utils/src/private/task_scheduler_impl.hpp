@@ -9,9 +9,12 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
+#include "boost/chrono.hpp"
+#include "boost/thread/condition_variable.hpp"
 #include "boost/thread/future.hpp"
 #include "boost/thread/mutex.hpp"
 #include "boost/thread/thread.hpp"
@@ -54,6 +57,8 @@ public:
         std::atomic<uint64_t> generation = 0;
 #else
         std::shared_ptr<boost::asio::steady_timer> timer;
+        std::optional<std::chrono::steady_clock::time_point> worker_deadline;
+        uint64_t worker_deadline_generation = 0;
 #endif
         std::atomic<TaskState> state = TaskState::Running;
         TaskType type = TaskType::Immediate;
@@ -145,6 +150,12 @@ private:
     void mark_finished(std::shared_ptr<TaskHandle> handle, bool success);
     void invoke_pre_execute_callback(TaskId task_id, TaskType task_type, const Group &group);
     void invoke_post_execute_callback(TaskId task_id, TaskType task_type, bool success, const Group &group);
+#if !BROOKESIA_LIB_UTILS_USE_WASM_SINGLE_THREAD_SCHEDULER
+    void notify_workers();
+    void wait_for_work(uint64_t observed_generation);
+    std::optional<std::chrono::steady_clock::time_point> get_next_timer_expiry() const;
+    void clear_timer_deadline(const std::shared_ptr<TaskHandle> &handle, uint64_t expected_generation);
+#endif
 
     std::atomic<bool> is_running_ = false;
 #if !BROOKESIA_LIB_UTILS_USE_WASM_SINGLE_THREAD_SCHEDULER
@@ -165,6 +176,12 @@ private:
     std::atomic<TaskId> canceled_tasks_ = 0;
     std::atomic<TaskId> suspended_tasks_ = 0;
     std::atomic<size_t> worker_wait_slot_count_ = 0;
+#if !BROOKESIA_LIB_UTILS_USE_WASM_SINGLE_THREAD_SCHEDULER
+    boost::mutex worker_wait_mutex_;
+    boost::condition_variable worker_wait_cv_;
+    std::atomic<uint64_t> worker_wake_generation_ {0};
+    mutable boost::mutex timer_mutex_;
+#endif
     std::map<Group, PreExecuteCallback> pre_execute_callbacks_;
     std::map<Group, PostExecuteCallback> post_execute_callbacks_;
 };
