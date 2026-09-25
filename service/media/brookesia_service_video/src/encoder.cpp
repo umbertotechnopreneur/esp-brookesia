@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <new>
+#include <span>
+#include <string_view>
 #include <utility>
 
 #include "boost/format.hpp"
@@ -18,13 +21,16 @@
 #include "brookesia/lib_utils/plugin.hpp"
 #include "brookesia/hal_interface/interface.hpp"
 #include "brookesia/hal_interface/interfaces/video/processor.hpp"
+#include "brookesia/service_manager/dataflow/registry.hpp"
+#include "brookesia/service_manager/service/manager.hpp"
 #include "brookesia/service_video/encoder.hpp"
 
 namespace esp_brookesia::service {
 
 namespace {
 
-constexpr uint32_t DISPLAY_DRAW_TIMEOUT_MS_DEFAULT = BROOKESIA_SERVICE_DISPLAY_DRAW_TIMEOUT_MS;
+constexpr uint32_t VISUAL_DRAW_TIMEOUT_MS_DEFAULT = 5000;
+constexpr std::string_view VISUAL_DATAFLOW_PROVIDER_ID_DEFAULT{};
 constexpr uint32_t OPERATION_CLOSE_TIMEOUT_MS = 1000;
 constexpr uint32_t OPERATION_STOP_TIMEOUT_MS = 1000;
 
@@ -113,9 +119,21 @@ std::expected<void, std::string> VideoEncoder::function_open(const boost::json::
     if (!encoder_iface->open(hal_encoder_cfg, std::move(callback), &error_message)) {
         return std::unexpected(error_message.empty() ? "Failed to open video encoder" : error_message);
     }
+    lib_utils::FunctionGuard encoder_cleanup_guard([&encoder_iface]() {
+        encoder_iface->close();
+    });
+
+    if (display_activate_pending_ && display_operation_) {
+        auto active_result = display_operation_->set_active_source(display_output_name_);
+        if (!active_result) {
+            return std::unexpected("Failed to activate visual data-flow source: " + active_result.error());
+        }
+        display_activate_pending_ = false;
+    }
 
     encoder_cfg_ = encoder_cfg;
     encoder_iface_ = std::move(encoder_handle);
+    encoder_cleanup_guard.release();
     display_cleanup_guard.release();
 
     return {};
@@ -287,41 +305,59 @@ bool VideoEncoder::stop_locked()
 
 std::expected<void, std::string> VideoEncoder::setup_display_output(BaseHelper::EncoderConfig &encoder_cfg)
 {
-    const auto &display_config = encoder_cfg.display;
     publish_sink_event_ = true;
-    if (!display_config.has_value()) {
+    if (!encoder_cfg.display.has_value()) {
         return {};
     }
+    auto &display_cfg = encoder_cfg.display.value();
 
-    if (display_config->sink_index >= encoder_cfg.sinks.size()) {
+    if (display_cfg.sink_index >= encoder_cfg.sinks.size()) {
         return std::unexpected("Video encoder Display sink index is out of range");
     }
 
-    auto &display_service = Display::get_instance();
-    auto binding = ServiceManager::get_instance().bind(Display::Helper::get_name().data());
-    if (!binding.is_valid()) {
-        return std::unexpected("Failed to bind Display service");
+    const auto source_name = display_cfg.source_name.empty() ?
+                             std::string(BaseHelper::DISPLAY_SOURCE_NAME) : display_cfg.source_name;
+    const auto source_role = display_cfg.source_role.empty() ?
+                             std::string(BaseHelper::DISPLAY_SOURCE_ROLE) : display_cfg.source_role;
+    dataflow::VisualOperationConfig operation_config;
+    operation_config.owner = get_attributes().name;
+    operation_config.provider_id = std::string(VISUAL_DATAFLOW_PROVIDER_ID_DEFAULT);
+    operation_config.model = dataflow::Model::Visual;
+    operation_config.source = {
+        .name = source_name,
+        .role = source_role,
+        .preferred_outputs = {},
+        .priority = 0,
+    };
+    auto operation_result = ServiceManager::get_instance().get_dataflow_registry().open_visual_operation(
+                                std::move(operation_config)
+                            );
+    if (!operation_result) {
+        return std::unexpected("Failed to open visual data-flow operation: " + operation_result.error());
     }
+    auto display_operation = std::move(operation_result.value());
+    auto operation_cleanup_guard = lib_utils::FunctionGuard([&display_operation]() {
+        if (display_operation) {
+            display_operation->close();
+        }
+    });
 
-    const auto outputs = display_service.get_outputs();
+    const auto outputs = display_operation->get_outputs();
     if (outputs.empty()) {
-        return std::unexpected("No Display output is available");
+        return std::unexpected("No visual data-flow output is available");
     }
 
-    const auto output_it = display_config->output_name.empty() ?
+    const auto output_it = display_cfg.output_name.empty() ?
                            outputs.begin() :
     std::find_if(outputs.begin(), outputs.end(), [&](const auto & output) {
-        return output.name == display_config->output_name;
+        return output.output.name == display_cfg.output_name;
     });
     if (output_it == outputs.end()) {
-        return std::unexpected("Requested Display output is not available");
+        return std::unexpected("Requested visual data-flow output is not available");
     }
-    if ((output_it->width > std::numeric_limits<uint16_t>::max()) ||
-            (output_it->height > std::numeric_limits<uint16_t>::max())) {
-        return std::unexpected("Display output size exceeds video encoder config range");
-    }
-    if ((display_config->x >= output_it->width) || (display_config->y >= output_it->height)) {
-        return std::unexpected("Video encoder Display origin is outside the output area");
+    if ((output_it->output.width > std::numeric_limits<uint16_t>::max()) ||
+            (output_it->output.height > std::numeric_limits<uint16_t>::max())) {
+        return std::unexpected("Visual output size exceeds video encoder config range");
     }
 
     auto sink_format_result = to_encoder_sink_format(output_it->pixel_format);
@@ -329,15 +365,24 @@ std::expected<void, std::string> VideoEncoder::setup_display_output(BaseHelper::
         return std::unexpected(sink_format_result.error());
     }
 
-    auto &sink = encoder_cfg.sinks[display_config->sink_index];
+    auto &sink = encoder_cfg.sinks[display_cfg.sink_index];
     if (sink.format == BaseHelper::EncoderSinkFormat::Max) {
         sink.format = sink_format_result.value();
     } else if (sink.format != sink_format_result.value()) {
         return std::unexpected("Video encoder Display sink format does not match the Display output");
     }
 
-    const uint32_t max_width = output_it->width - display_config->x;
-    const uint32_t max_height = output_it->height - display_config->y;
+    const uint32_t output_width = output_it->output.width;
+    const uint32_t output_height = output_it->output.height;
+    uint32_t origin_x = display_cfg.x;
+    uint32_t origin_y = display_cfg.y;
+    if ((origin_x >= output_width) || (origin_y >= output_height)) {
+        origin_x = 0;
+        origin_y = 0;
+    }
+
+    uint32_t max_width = output_width - origin_x;
+    uint32_t max_height = output_height - origin_y;
     if (sink.width == 0) {
         sink.width = static_cast<uint16_t>(max_width);
     }
@@ -348,51 +393,53 @@ std::expected<void, std::string> VideoEncoder::setup_display_output(BaseHelper::
         return std::unexpected("Video encoder Display frame size is invalid");
     }
     if ((sink.width > max_width) || (sink.height > max_height)) {
-        return std::unexpected("Video encoder Display frame size exceeds the output area");
+        sink.width = static_cast<uint16_t>(std::min<uint32_t>(sink.width, output_width));
+        sink.height = static_cast<uint16_t>(std::min<uint32_t>(sink.height, output_height));
+        origin_x = (output_width - sink.width) / 2;
+        origin_y = (output_height - sink.height) / 2;
+        BROOKESIA_LOGW(
+            "Video encoder Display frame clamped to output area: origin(%1%,%2%), size(%3%x%4%)",
+            origin_x, origin_y, sink.width, sink.height
+        );
     }
+    display_cfg.x = origin_x;
+    display_cfg.y = origin_y;
 
-    auto source_name = display_config->source_name.empty() ?
-                       std::string(BaseHelper::DISPLAY_SOURCE_NAME) : display_config->source_name;
-    auto source_role = display_config->source_role.empty() ?
-                       std::string(BaseHelper::DISPLAY_SOURCE_ROLE) : display_config->source_role;
-    Display::SourceInfo source_info = {
-        .name = source_name,
-        .role = source_role,
-        .preferred_outputs = {output_it->name},
-        .priority = 0,
-    };
-    auto source_result = display_service.register_source(std::move(source_info));
-    if (!source_result) {
-        return std::unexpected("Failed to register Display video source: " + source_result.error());
-    }
-
-    const auto source_id = source_result.value();
-    auto source_cleanup_guard = lib_utils::FunctionGuard([&display_service, source_id]() {
-        (void)display_service.unregister_source(source_id);
-    });
-    auto request_result = display_service.request_output(source_id, output_it->name);
+    auto request_result = display_operation->request_output(output_it->output.name);
     if (!request_result) {
-        return std::unexpected("Failed to request Display output: " + request_result.error());
+        return std::unexpected("Failed to request visual data-flow output: " + request_result.error());
     }
-    if (display_config->activate_source) {
-        auto active_result = display_service.set_active_source(output_it->name, source_name);
-        if (!active_result) {
-            return std::unexpected("Failed to activate Display video source: " + active_result.error());
+    if (display_cfg.activate_source) {
+        display_activate_pending_ = true;
+    }
+
+    display_operation_ = std::move(display_operation);
+    display_output_name_ = output_it->output.name;
+    display_pixel_format_ = output_it->pixel_format;
+    display_byte_order_ = output_it->byte_order;
+    display_x_ = display_cfg.x;
+    display_y_ = display_cfg.y;
+    display_draw_timeout_ms_ = display_cfg.draw_timeout_ms == 0 ?
+                               VISUAL_DRAW_TIMEOUT_MS_DEFAULT : display_cfg.draw_timeout_ms;
+    display_sink_index_ = display_cfg.sink_index;
+    display_present_warning_count_ = 0;
+    const size_t bytes_per_pixel = display_pixel_format_ == dataflow::VisualPixelFormat::RGB565 ? 2U : 3U;
+    const size_t pixel_count = static_cast<size_t>(sink.width) * sink.height;
+    if (pixel_count > std::numeric_limits<size_t>::max() / bytes_per_pixel) {
+        clear_display_output();
+        return std::unexpected("Video encoder Display frame size exceeds the addressable range");
+    }
+    display_present_capacity_ = pixel_count * bytes_per_pixel;
+    if ((display_byte_order_ == dataflow::VisualByteOrder::Swap16) &&
+            (display_pixel_format_ == dataflow::VisualPixelFormat::RGB565)) {
+        display_present_buffer_.reset(new (std::nothrow) uint8_t[display_present_capacity_]);
+        if (display_present_buffer_ == nullptr) {
+            clear_display_output();
+            return std::unexpected("Failed to allocate video encoder Display present buffer");
         }
     }
-
-    display_binding_ = std::move(binding);
-    display_source_id_ = source_id;
-    display_output_name_ = output_it->name;
-    display_pixel_format_ = output_it->pixel_format;
-    display_x_ = display_config->x;
-    display_y_ = display_config->y;
-    display_draw_timeout_ms_ = display_config->draw_timeout_ms == 0 ?
-                               DISPLAY_DRAW_TIMEOUT_MS_DEFAULT : display_config->draw_timeout_ms;
-    display_sink_index_ = display_config->sink_index;
-    display_present_warning_count_ = 0;
-    publish_sink_event_ = display_config->publish_sink_event;
-    source_cleanup_guard.release();
+    publish_sink_event_ = display_cfg.publish_sink_event;
+    operation_cleanup_guard.release();
 
     BROOKESIA_LOGI(
         "Video encoder Display preview enabled: source(%1%), output(%2%), origin(%3%,%4%), "
@@ -406,23 +453,22 @@ std::expected<void, std::string> VideoEncoder::setup_display_output(BaseHelper::
 
 void VideoEncoder::clear_display_output()
 {
-    if (display_source_id_ != 0) {
-        auto &display_service = Display::get_instance();
-        if (!display_output_name_.empty()) {
-            (void)display_service.release_output(display_source_id_, display_output_name_);
-        }
-        (void)display_service.unregister_source(display_source_id_);
+    if (display_operation_) {
+        display_operation_->close();
+        display_operation_.reset();
     }
 
-    display_source_id_ = 0;
     display_output_name_.clear();
-    display_pixel_format_ = Display::PixelFormat::Max;
+    display_pixel_format_ = dataflow::VisualPixelFormat::Unknown;
+    display_byte_order_ = dataflow::VisualByteOrder::Native;
     display_x_ = 0;
     display_y_ = 0;
     display_draw_timeout_ms_ = 0;
     display_sink_index_ = 0;
     display_present_warning_count_ = 0;
-    display_binding_.release();
+    display_present_buffer_.reset();
+    display_present_capacity_ = 0;
+    display_activate_pending_ = false;
     publish_sink_event_ = true;
 }
 
@@ -431,20 +477,36 @@ void VideoEncoder::on_encoder_frame(
     size_t size
 )
 {
-    if ((display_source_id_ != 0) && (sink_index == display_sink_index_) && (data != nullptr) && (size > 0)) {
-        Display::FrameInfo frame = {
-            .x = display_x_,
-            .y = display_y_,
-            .width = sink_info.width,
-            .height = sink_info.height,
-            .pixel_format = display_pixel_format_,
-        };
-        auto result = Display::get_instance().present_frame_sync(
-                          display_source_id_, display_output_name_, frame, RawBuffer(data, size),
-                          display_draw_timeout_ms_
-                      );
-        if ((result != Display::PresentResult::Presented) &&
-                (result != Display::PresentResult::DroppedNotActive)) {
+    if (display_operation_ && display_operation_->is_available() && (sink_index == display_sink_index_) &&
+            (data != nullptr) && (size > 0)) {
+        auto result = dataflow::VisualPresentResult::DroppedInvalidFrame;
+        const auto &display_sink = encoder_cfg_.sinks[display_sink_index_];
+        if ((size == display_present_capacity_) && (sink_info.width == display_sink.width) &&
+                (sink_info.height == display_sink.height)) {
+            const uint8_t *present_data = data;
+            if (display_present_buffer_) {
+                // The capture pipeline and event subscribers share the original frame.
+                auto *pixels = display_present_buffer_.get();
+                for (size_t i = 0; i < size; i += 2) {
+                    pixels[i] = data[i + 1];
+                    pixels[i + 1] = data[i];
+                }
+                present_data = pixels;
+            }
+            dataflow::VisualFrameInfo frame = {
+                .x = display_x_,
+                .y = display_y_,
+                .width = sink_info.width,
+                .height = sink_info.height,
+                .pixel_format = display_pixel_format_,
+            };
+            result = display_operation_->present_frame_sync(
+                         display_output_name_, frame, std::span<const uint8_t>(present_data, size),
+                         display_draw_timeout_ms_
+                     );
+        }
+        if ((result != dataflow::VisualPresentResult::Presented) &&
+                (result != dataflow::VisualPresentResult::DroppedNotActive)) {
             if ((display_present_warning_count_++ % 30) == 0) {
                 BROOKESIA_LOGW("Failed to present encoded video frame to Display: %1%",
                                BROOKESIA_DESCRIBE_ENUM_TO_STR(result));
@@ -477,16 +539,16 @@ hal::video::EncoderConfig VideoEncoder::to_hal_config(const BaseHelper::EncoderC
 }
 
 std::expected<helper::Video::EncoderSinkFormat, std::string> VideoEncoder::to_encoder_sink_format(
-    Display::PixelFormat pixel_format
+    dataflow::VisualPixelFormat pixel_format
 ) const
 {
     switch (pixel_format) {
-    case Display::PixelFormat::RGB565:
+    case dataflow::VisualPixelFormat::RGB565:
         return BaseHelper::EncoderSinkFormat::RGB565;
-    case Display::PixelFormat::RGB888:
+    case dataflow::VisualPixelFormat::RGB888:
         return BaseHelper::EncoderSinkFormat::RGB888;
     default:
-        return std::unexpected("Display output pixel format is not supported by Video encoder preview");
+        return std::unexpected("Visual output pixel format is not supported by Video encoder preview");
     }
 }
 

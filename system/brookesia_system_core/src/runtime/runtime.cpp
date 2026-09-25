@@ -8,6 +8,7 @@
 #   define BROOKESIA_LOG_DISABLE_DEBUG_TRACE 1
 #endif
 #include "private/utils.hpp"
+#include "private/runtime/call_context.hpp"
 #include "private/system/impl.hpp"
 
 #include <charconv>
@@ -18,8 +19,6 @@
 namespace esp_brookesia::system::core {
 
 namespace {
-
-constexpr const char *RUNTIME_APP_ID_CALL_CONTEXT_KEY = "brookesia.system.runtime_app_id";
 
 bool is_missing_runtime_function_error(std::string_view error)
 {
@@ -105,6 +104,7 @@ std::expected<void, std::string> System::Impl::ensure_runtime_loaded(AppRecord &
             return std::unexpected(load_result.error());
         }
         record.runtime_app_id = *load_result;
+        host_bridge_->register_app_manifest(*record.runtime_app_id, record.info.manifest);
         runtime_to_app_.emplace(*record.runtime_app_id, record.info.app_id);
         record.runtime_loaded = true;
     }
@@ -121,6 +121,7 @@ void System::Impl::unload_runtime(AppRecord &record)
     if (!unload_result) {
         BROOKESIA_LOGW("Failed to unload runtime app: %1%", unload_result.error());
     }
+    host_bridge_->unregister_app_manifest(*record.runtime_app_id);
     runtime_to_app_.erase(*record.runtime_app_id);
     record.runtime_app_id.reset();
     record.runtime_loaded = false;

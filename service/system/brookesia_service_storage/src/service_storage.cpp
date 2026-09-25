@@ -298,6 +298,16 @@ std::expected<void, std::string> validate_no_symlink_components(
 
 std::expected<std::filesystem::path, std::string> make_weakly_canonical(const std::filesystem::path &path)
 {
+#if defined(ESP_PLATFORM)
+    // ESP storage backends currently exposed by FileSystemIface are SPIFFS, LittleFS
+    // and FATFS. None supports symbolic links through ESP-IDF VFS, so weakly_canonical()
+    // only adds flash metadata I/O (stat) while resolving to the lexically-normalized
+    // path. That flash read can execute on a task whose stack lives in PSRAM; with the
+    // cache disabled during the read the stack becomes inaccessible and asserts
+    // (esp_task_stack_is_sane_cache_disabled). Normalize lexically to stay cache-safe,
+    // matching the no-op ESP path in validate_no_symlink_components().
+    return path.lexically_normal();
+#else
     std::error_code error_code;
     auto canonical_path = std::filesystem::weakly_canonical(path, error_code);
     if (error_code) {
@@ -307,6 +317,7 @@ std::expected<std::filesystem::path, std::string> make_weakly_canonical(const st
                );
     }
     return canonical_path;
+#endif
 }
 
 std::vector<std::filesystem::path> get_file_system_roots(const StorageFsIface::Info &info)
@@ -537,6 +548,14 @@ std::expected<std::string, std::string> read_file_to_string(const std::filesyste
     }
 
     std::string result;
+    std::error_code size_error;
+    const auto expected_size = std::filesystem::file_size(path, size_error);
+    if (!size_error) {
+        if (expected_size > static_cast<uintmax_t>(result.max_size())) {
+            return std::unexpected("Storage FS text file is too large: " + path.generic_string());
+        }
+        result.reserve(static_cast<size_t>(expected_size));
+    }
     while (input) {
         input.read(reinterpret_cast<char *>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
         const auto bytes_read = input.gcount();
@@ -1015,6 +1034,7 @@ std::expected<std::string, std::string> Storage::function_fs_read_text(const std
     }
 
     auto result = read_file_to_string(path.value());
+
     return result;
 }
 

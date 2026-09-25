@@ -467,6 +467,14 @@ boost::json::object app_info_to_json(const AppInfo &info, std::string_view langu
         supported_systems.emplace_back(system);
     }
     manifest["supported_systems"] = std::move(supported_systems);
+    boost::json::array services;
+    for (const auto &service : info.manifest.services) {
+        services.emplace_back(boost::json::object{
+            {"name", service.name},
+            {"version", service.version},
+        });
+    }
+    manifest["services"] = std::move(services);
     manifest["icon_path"] = info.manifest.icon_path;
 
     boost::json::object root;
@@ -475,31 +483,6 @@ boost::json::object app_info_to_json(const AppInfo &info, std::string_view langu
     root["state"] = BROOKESIA_DESCRIBE_TO_STR(info.state);
     root["last_error"] = info.last_error;
     return root;
-}
-
-FunctionSchema make_no_param_schema(SystemCoreHelper::FunctionId id, std::string description)
-{
-    return FunctionSchema{
-        .name = BROOKESIA_DESCRIBE_TO_STR(id),
-        .description = std::move(description),
-        .require_scheduler = false,
-    };
-}
-
-FunctionSchema make_app_id_schema(SystemCoreHelper::FunctionId id, std::string description)
-{
-    return FunctionSchema{
-        .name = BROOKESIA_DESCRIBE_TO_STR(id),
-        .description = std::move(description),
-        .parameters = {
-            {
-                .name = BROOKESIA_DESCRIBE_TO_STR(SystemCoreHelper::AppIdParam::AppId),
-                .description = "System app id",
-                .type = FunctionValueType::Number,
-            },
-        },
-        .require_scheduler = false,
-    };
 }
 
 FunctionSchema make_timer_id_schema(SystemTimerHelper::FunctionId id, std::string description)

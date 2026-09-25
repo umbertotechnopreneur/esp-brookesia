@@ -14,7 +14,9 @@
 #include "brookesia/system_core/app/iapp.hpp"
 #include "brookesia/system_core/app/package.hpp"
 #include "brookesia/system_core/system/system.hpp"
-#include "brookesia/service_helper.hpp"
+#include "brookesia/service_helper/system/storage.hpp"
+#include "brookesia/service_manager/service/manager.hpp"
+#include "private/app/service_requirement.hpp"
 #include "private/filesystem.hpp"
 
 namespace esp_brookesia::system::core {
@@ -45,6 +47,35 @@ std::string make_unique_install_directory_name(std::string_view app_id)
 {
     const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
     return std::string(app_id) + "-" + std::to_string(now);
+}
+
+std::expected<void, std::string> check_runtime_app_service_requirements(
+    const AppManifest &manifest,
+    std::string_view phase
+)
+{
+    const auto failures = detail::evaluate_service_requirements(
+                              manifest,
+                              service::ServiceManager::get_instance()
+                          );
+    if (failures.empty()) {
+        return {};
+    }
+
+    for (const auto &failure : failures) {
+        const auto local_version = failure.registered ? failure.local_version : "<none>";
+        BROOKESIA_LOGW(
+            "App service requirement failed: phase(%1%), manifest(%2%), rpc(%3%), "
+            "required_version(%4%), local_version(%5%), reason(%6%)",
+            phase,
+            manifest.id,
+            failure.requirement.name,
+            failure.requirement.version,
+            local_version,
+            failure.reason
+        );
+    }
+    return std::unexpected(detail::format_service_requirement_failures(failures));
 }
 
 std::expected<void, std::string> remove_path_tree_if_exists(
@@ -675,6 +706,44 @@ std::string AppGuiRuntime::get_language() const
     return system_->system_gui().get_language();
 }
 
+std::expected<void, std::string> AppGuiRuntime::save_theme_preference(std::string_view theme_id) const
+{
+    if (system_ == nullptr) {
+        return std::unexpected("System is not available");
+    }
+    if (!is_native_system_app()) {
+        return std::unexpected("Only native system apps can save GUI theme preferences");
+    }
+    return system_->system_gui().save_theme_preference(theme_id);
+}
+
+std::expected<void, std::string> AppGuiRuntime::save_language_preference(std::string_view language) const
+{
+    if (system_ == nullptr) {
+        return std::unexpected("System is not available");
+    }
+    if (!is_native_system_app()) {
+        return std::unexpected("Only native system apps can save GUI language preferences");
+    }
+    return system_->system_gui().save_language_preference(language);
+}
+
+std::optional<std::string> AppGuiRuntime::get_stored_theme_preference() const
+{
+    if (system_ == nullptr || !is_native_system_app()) {
+        return std::nullopt;
+    }
+    return system_->system_gui().get_stored_theme_preference();
+}
+
+std::optional<std::string> AppGuiRuntime::get_stored_language_preference() const
+{
+    if (system_ == nullptr || !is_native_system_app()) {
+        return std::nullopt;
+    }
+    return system_->system_gui().get_stored_language_preference();
+}
+
 std::expected<gui::DocumentId, std::string> AppGuiRuntime::load_file(
     std::string_view path
 ) const
@@ -1138,8 +1207,25 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
     if (!is_native_system_app()) {
         return std::unexpected("Only native system apps can install runtime app packages");
     }
-
+    auto self = system_->get_app(app_id_);
     auto package_manifest = read_app_package_manifest(package_path, system_->get_system_type());
+    if (!package_manifest) {
+        return std::unexpected("Failed to read runtime app package manifest: " + package_manifest.error());
+    }
+    if (self && self->manifest.id == package_manifest->id) {
+        return std::unexpected("App cannot replace itself");
+    }
+    return system_->install_runtime_app_package(package_path, replace_existing);
+}
+
+std::expected<AppId, std::string> System::install_runtime_app_package(
+    std::string_view package_path,
+    bool replace_existing
+)
+{
+    BROOKESIA_LOG_TRACE_GUARD_WITH_THIS();
+
+    auto package_manifest = read_app_package_manifest(package_path, get_system_type());
     if (!package_manifest) {
         return std::unexpected("Failed to read runtime app package manifest: " + package_manifest.error());
     }
@@ -1147,14 +1233,14 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
         return std::unexpected("Runtime app manifest id is not a safe directory name: " + package_manifest->id);
     }
 
-    auto self = system_->get_app(app_id_);
-    if (self && self->manifest.id == package_manifest->id) {
-        return std::unexpected("App cannot replace itself");
-    }
-
-    auto installed = find_app_by_manifest_id(*system_, package_manifest->id);
+    auto installed = find_app_by_manifest_id(*this, package_manifest->id);
     if (installed && !replace_existing) {
         return std::unexpected("Runtime app package is already installed: " + package_manifest->id);
+    }
+
+    auto service_requirement_result = check_runtime_app_service_requirements(*package_manifest, "install");
+    if (!service_requirement_result) {
+        return std::unexpected(service_requirement_result.error());
     }
 
     std::filesystem::path app_root;
@@ -1174,7 +1260,7 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
             return std::unexpected("Installed runtime app root is empty: " + package_manifest->id);
         }
     } else {
-        auto app_root_result = get_default_install_app_root(system_->get_storage_layout());
+        auto app_root_result = get_default_install_app_root(get_storage_layout());
         if (!app_root_result) {
             return std::unexpected(app_root_result.error());
         }
@@ -1199,7 +1285,7 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
     auto unpacked_manifest = unpack_app_package_to(
                                  package_path,
                                  staging_parent.generic_string(),
-                                 system_->get_system_type()
+                                 get_system_type()
                              );
     if (!unpacked_manifest) {
         cleanup_staging();
@@ -1211,6 +1297,11 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
                    "Runtime app package manifest changed while unpacking: " + package_manifest->id +
                    " -> " + unpacked_manifest->id
                );
+    }
+    service_requirement_result = check_runtime_app_service_requirements(*unpacked_manifest, "install");
+    if (!service_requirement_result) {
+        cleanup_staging();
+        return std::unexpected(service_requirement_result.error());
     }
     auto descriptor_result = read_runtime_app_resource_descriptor(*unpacked_manifest);
     if (!descriptor_result) {
@@ -1233,7 +1324,7 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
     }
 
     if (installed) {
-        auto uninstall_result = system_->uninstall_app(installed->app_id);
+        auto uninstall_result = uninstall_app(installed->app_id);
         if (!uninstall_result) {
             cleanup_staging();
             return std::unexpected("Failed to uninstall existing app: " + uninstall_result.error());
@@ -1253,7 +1344,7 @@ std::expected<AppId, std::string> SystemApi::install_runtime_app_package(
     cleanup_staging();
     unpacked_manifest->app_path = install_dir.generic_string();
 
-    auto install_result = system_->install_runtime_app(*unpacked_manifest);
+    auto install_result = install_runtime_app(*unpacked_manifest);
     if (!install_result) {
         auto cleanup_result = remove_path_tree(install_dir, "runtime app directory");
         if (!cleanup_result) {

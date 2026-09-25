@@ -1,5 +1,17 @@
 # ChangeLog
 
+## v0.8.3 - 2026-08-05
+
+### Bug Fixes:
+
+- fix(filesystem): use lexical path normalization on ESP to avoid unsafe flash metadata access.
+
+## v0.8.2 - 2026-07-27
+
+### Enhancements:
+
+- chore(build): migrate storage service code and tests to the lightweight utility APIs.
+
 ## v0.8.1 - 2026-07-13
 
 ### Enhancements:

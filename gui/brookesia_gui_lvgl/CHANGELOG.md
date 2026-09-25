@@ -1,5 +1,29 @@
 # ChangeLog
 
+## v0.8.5 - 2026-09-17
+
+### Bug Fixes:
+
+- fix(deps): pin LVGL 9.5.0 and build its FreeType port with internal headers.
+
+## v0.8.4 - 2026-08-25
+
+### Bug Fixes:
+
+- fix(threading): use the recursive LVGL adapter lock instead of C++ thread-local nesting.
+
+## v0.8.3 - 2026-08-05
+
+### Enhancements:
+
+- feat(event): expose pointer coordinates and released slider values through event payloads.
+
+## v0.8.2 - 2026-07-27
+
+### Enhancements:
+
+- feat(build): split LVGL style and property implementations to reduce flash-sensitive code.
+
 ## v0.8.1 - 2026-07-13
 
 ### Enhancements:
