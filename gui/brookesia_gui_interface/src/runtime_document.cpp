@@ -854,33 +854,25 @@ bool Runtime::Impl::unload(DocumentId document_id)
     pop_transient_screens_for_document(document_id);
     stop_screen_flows_for_document(document_id);
     const auto event_animation_prefix = std::to_string(document_id.value()) + '\x1f';
-    std::vector<std::string> event_animation_keys;
-    for (const auto &[key, unused_subscription_id] : event_animation_ids_) {
-        (void)unused_subscription_id;
-        if (key.rfind(event_animation_prefix, 0) == 0) {
-            event_animation_keys.push_back(key);
-        }
-    }
-    for (const auto &key : event_animation_keys) {
-        auto animation_it = event_animation_ids_.find(key);
-        if (animation_it == event_animation_ids_.end()) {
+    for (auto animation_it = event_animation_ids_.begin(); animation_it != event_animation_ids_.end();) {
+        if (animation_it->first.rfind(event_animation_prefix, 0) != 0) {
+            ++animation_it;
             continue;
         }
-        (void)unsubscribe_subscription(animation_it->second);
-        event_animation_ids_.erase(key);
+        const auto subscription_id = animation_it->second;
+        animation_it = event_animation_ids_.erase(animation_it);
+        (void)unsubscribe_subscription(subscription_id);
     }
     unload_partial_tree(tree_it->second);
     release_tree_image_resources(tree_it->second);
     trees.erase(tree_it);
 
-    std::vector<std::string> mounted_targets_to_erase;
-    for (const auto &[target_key, mounted_ref] : mounted_screens_) {
-        if (mounted_ref.document_id == document_id) {
-            mounted_targets_to_erase.push_back(target_key);
+    for (auto mounted_it = mounted_screens_.begin(); mounted_it != mounted_screens_.end();) {
+        if (mounted_it->second.document_id != document_id) {
+            ++mounted_it;
+            continue;
         }
-    }
-    for (const auto &target_key : mounted_targets_to_erase) {
-        mounted_screens_.erase(target_key);
+        mounted_it = mounted_screens_.erase(mounted_it);
     }
 
     {
@@ -906,14 +898,14 @@ bool Runtime::Impl::unload(DocumentId document_id)
     // fire-and-forget animations whose RuntimeAnimationStartResult was discarded).
     {
         const auto doc_value = document_id.value();
-        std::vector<SubscriptionId> stale_subscriptions;
-        stale_subscriptions.reserve(subscription_document_ids_.size());
-        for (const auto &[subscription_id, owning_doc] : subscription_document_ids_) {
-            if (owning_doc == doc_value) {
-                stale_subscriptions.push_back(subscription_id);
+        for (auto subscription_it = subscription_document_ids_.begin();
+                subscription_it != subscription_document_ids_.end();) {
+            if (subscription_it->second != doc_value) {
+                ++subscription_it;
+                continue;
             }
-        }
-        for (auto subscription_id : stale_subscriptions) {
+            const auto subscription_id = subscription_it->first;
+            subscription_it = subscription_document_ids_.erase(subscription_it);
             (void)unsubscribe_subscription(subscription_id);
         }
     }

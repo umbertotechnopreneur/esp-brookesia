@@ -599,6 +599,14 @@ std::expected<void, std::string> System::uninstall_app(AppId app_id)
             BROOKESIA_LOGW("Runtime app uninstall hook failed: %1%", lifecycle_result.error());
         }
     }
+    on_hide_app_loading(app_id);
+    auto input_cleanup_result = close_app_input_requests(app_id);
+    if (!input_cleanup_result) {
+        BROOKESIA_LOGW(
+            "Failed to close app input requests while uninstalling: app_id(%1%), error(%2%)",
+            app_id, input_cleanup_result.error()
+        );
+    }
     impl_->cleanup_app_transient_resources(record);
     impl_->unload_runtime(record);
     auto cleanup_result = impl_->run_task_sync<std::expected<void, std::string>>(
@@ -1063,6 +1071,14 @@ std::expected<void, std::string> System::stop_app(AppId app_id)
     auto heap_before_stop = heap_trace::capture();
     heap_trace::log("system.stop", "before stop", record.info.manifest.id, heap_before_stop);
     record.info.state = AppState::Stopping;
+    on_hide_app_loading(app_id);
+    auto input_cleanup_result = close_app_input_requests(app_id);
+    if (!input_cleanup_result) {
+        BROOKESIA_LOGW(
+            "Failed to close app input requests while stopping: app_id(%1%), error(%2%)",
+            app_id, input_cleanup_result.error()
+        );
+    }
     impl_->cleanup_app_transient_resources(record);
     release_runtime_dataflow_operations(record.runtime_app_id);
     std::expected<void, std::string> stop_result = {};

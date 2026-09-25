@@ -348,8 +348,9 @@ std::expected<Runtime::Impl::NodeUid, std::string> Runtime::Impl::create_subtree
                              append_path(current_path, child.id),
                              scope_root_absolute_path,
                              std::nullopt
-                         );
+        );
         if (!child_uid) {
+            destroy_subtree(tree, uid);
             return std::unexpected(child_uid.error());
         }
     }

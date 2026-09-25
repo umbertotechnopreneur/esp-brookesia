@@ -182,10 +182,15 @@ public:
      */
     connection connect(slot_type slot)
     {
+        if (state_ == nullptr) {
+            state_ = std::make_shared<State>();
+        }
+        const auto state = state_;
         auto control = std::make_shared<signal_detail::SlotControl>();
+        control->owner = state;
         auto entry = std::make_shared<Slot>(control, std::move(slot));
-        std::lock_guard<std::mutex> lock(mutex_);
-        slots_.push_back(std::move(entry));
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->slots.push_back(std::move(entry));
         return connection{control};
     }
 
@@ -210,7 +215,7 @@ public:
         }
 
         for (const auto &entry : snapshot) {
-            if (entry->connected.load(std::memory_order_acquire)) {
+            if (entry->control->connected.load(std::memory_order_acquire)) {
                 entry->fn(args...);
             }
         }
@@ -230,7 +235,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             for (const auto &entry : state->slots) {
-                entry->connected.store(false, std::memory_order_release);
+                entry->control->connected.store(false, std::memory_order_release);
             }
             disconnected.swap(state->slots);
         }
@@ -249,7 +254,7 @@ public:
         std::lock_guard<std::mutex> lock(state->mutex);
         std::size_t count = 0;
         for (const auto &entry : state->slots) {
-            if (entry->connected.load(std::memory_order_acquire)) {
+            if (entry->control->connected.load(std::memory_order_acquire)) {
                 ++count;
             }
         }
@@ -285,8 +290,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 for (auto it = slots.begin(); it != slots.end(); ++it) {
-                    if (static_cast<signal_detail::SlotControl *>(it->get()) ==
-                        control) {
+                    if ((*it)->control.get() == control) {
                         disconnected = std::move(*it);
                         slots.erase(it);
                         break;
