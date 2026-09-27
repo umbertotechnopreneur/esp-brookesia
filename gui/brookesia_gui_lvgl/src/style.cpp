@@ -327,6 +327,21 @@ void apply_style(BackendImpl &impl, Record &record, const ResolvedStyle &style, 
 
     if (has_mask(effective_mask, StyleApplyMask::Color)) {
         apply_style_colors(record, style);
+        if (record.type == NodeType::Dropdown) {
+            // LVGL renders the opened list as a separate screen child. Keep
+            // its existing text metrics and geometry, but give it the same
+            // declared opaque background as the closed dropdown.
+            auto *list = lv_dropdown_get_list(record.object);
+            const auto background = parse_color(
+                style.style.bg_color.value_or("")
+            );
+            if (list != nullptr && background.has_value()) {
+                lv_obj_set_style_bg_color(
+                    list, lv_color_hex(*background), LV_PART_MAIN
+                );
+                lv_obj_set_style_bg_opa(list, LV_OPA_COVER, LV_PART_MAIN);
+            }
+        }
     }
     if (has_mask(effective_mask, StyleApplyMask::Border)) {
         apply_style_border(record, style);
