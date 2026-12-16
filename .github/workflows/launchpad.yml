@@ -19,10 +19,6 @@ name: "Build binaries and deploy to GitHub Pages"
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-  pull_request:
 
 # Sets permissions of the GITHUB_TOKEN to allow deployment to GitHub Pages
 permissions:
